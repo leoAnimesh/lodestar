@@ -10,8 +10,8 @@
 # (see docs/RELEASING.md). Releases are signed with a Developer ID and
 # notarized, so macOS opens the app without a Gatekeeper prompt.
 cask "lodestar" do
-  version "0.2.0"
-  sha256 "3d15b451c93630439d7288d13a881f464d41ac93f212b3f1cc263dada0112e2a"
+  version "0.4.0"
+  sha256 "0f192cb3a5b41b926368234b5d7503f4e9b864f752be19424dee220241276460"
 
   url "https://github.com/leoAnimesh/lodestar/releases/download/v#{version}/Lodestar-#{version}.dmg"
   name "Lodestar"
