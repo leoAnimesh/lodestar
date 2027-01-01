@@ -122,9 +122,9 @@ struct UpdateView: View {
             VStack(alignment: .leading, spacing: 10) {
                 notes
                 if let blocker = manager.installBlocker {
-                    InlineMessage(kind: .info, text: blocker + " Use the release page to download it.")
+                    InlineMessage(kind: .info, text: blocker)
                 } else if manager.release?.isInstallable == false {
-                    InlineMessage(kind: .info, text: "This release can't be installed automatically. Use the release page to download it.")
+                    InlineMessage(kind: .info, text: "This release doesn't include the files needed for automatic installation.")
                 }
             }
         case .downloading(let received, let total):
@@ -200,29 +200,22 @@ struct UpdateView: View {
                 Button("Skip This Version") { manager.skipThisVersion(); close() }
                 Spacer()
                 Button("Later") { close() }.keyboardShortcut(.cancelAction)
-                if manager.installBlocker == nil, manager.release?.isInstallable == true {
-                    Button("Install & Relaunch") { manager.installUpdate() }.keyboardShortcut(.defaultAction)
-                } else {
-                    Button("Open Release Page") { manager.openReleasePage(); close() }.keyboardShortcut(.defaultAction)
-                }
+                Button("Update & Relaunch") { manager.installUpdate() }.keyboardShortcut(.defaultAction)
             case .downloading:
                 Button("Release Notes on GitHub") { manager.openReleasePage() }.buttonStyle(.link)
                 Spacer()
                 Button("Cancel") { manager.cancelDownload() }.keyboardShortcut(.cancelAction)
             case .verifying, .installing:
                 Spacer()
-                Button("Install & Relaunch") {}.disabled(true)
+                Button("Update & Relaunch") {}.disabled(true)
             case .failed:
-                if manager.release != nil {
-                    Button("Open Release Page") { manager.openReleasePage(); close() }
-                }
                 Spacer()
                 if manager.release != nil {
-                    Button("Try Again") { manager.installUpdate() }
+                    Button("Update & Relaunch") { manager.installUpdate() }.keyboardShortcut(.defaultAction)
                 } else {
                     Button("Try Again") { manager.checkForUpdates(userInitiated: true) }
                 }
-                Button("Close") { close() }.keyboardShortcut(.defaultAction)
+                Button("Close") { close() }.keyboardShortcut(.cancelAction)
             case .idle, .checking, .upToDate:
                 Button("Releases on GitHub") { NSWorkspace.shared.open(UpdateFeed.releasesPage) }.buttonStyle(.link)
                 Spacer()

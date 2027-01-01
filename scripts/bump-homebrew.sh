@@ -19,6 +19,8 @@ fail() { echo "bump-homebrew: $*" >&2; exit 1; }
 printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail "version must look like 1.2.3, got '$version'"
 [ -f "$sums" ] || fail "no such file: $sums"
 [ -f "$cask" ] || fail "no such file: $cask"
+allowed="$(python3 "$(dirname "$0")/release_order.py" cask "$version" "$cask")"
+[ "$allowed" = true ] || fail "refusing to move the cask backward to $version"
 
 hashes="$(awk -v name="Lodestar-$version.dmg" '$2 == name || $2 == "*" name { print $1 }' "$sums")"
 [ "$(printf '%s\n' "$hashes" | grep -c .)" = 1 ] || fail "expected one checksum for Lodestar-$version.dmg in $sums"

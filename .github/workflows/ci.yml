@@ -27,7 +27,9 @@ jobs:
       - name: Test
         run: swift test
       - name: Test release scripts
-        run: bash scripts/tests/test-bump-homebrew.sh
+        run: |
+          bash scripts/tests/test-bump-homebrew.sh
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/tests -p 'test_*.py'
       # What the release workflow does, minus signing, notarization and
       # publishing: a universal, ad-hoc signed zip + dmg + checksums, checked.
       - name: Package (dry run)

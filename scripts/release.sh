@@ -9,7 +9,7 @@
 #
 # Options:
 #   --yes       don't ask before pushing
-#   --no-push   commit and tag locally only (push later with: git push origin main vX.Y.Z)
+#   --no-push   commit and tag locally only (push later with: git push --atomic origin main refs/tags/vX.Y.Z)
 #
 # Requires a clean working tree on main that is up to date with origin/main.
 set -euo pipefail
@@ -33,7 +33,26 @@ current="$(tr -d '[:space:]' < VERSION)"
 if [[ ! "$current" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
   echo "VERSION file holds '$current', which isn't X.Y.Z" >&2; exit 1
 fi
-major="${BASH_REMATCH[1]}"; minor="${BASH_REMATCH[2]}"; patch="${BASH_REMATCH[3]}"
+branch="$(git rev-parse --abbrev-ref HEAD)"
+[ "$branch" = "main" ] || { echo "switch to main first (on '$branch')" >&2; exit 1; }
+[ -z "$(git status --porcelain)" ] || { echo "the working tree has uncommitted changes" >&2; exit 1; }
+git fetch --quiet --tags origin main
+[ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || { echo "main differs from origin/main; pull or push first" >&2; exit 1; }
+
+# Merge releases can advance the tag beyond the development VERSION file.
+base="$(python3 - "$current" <<'PYTHON'
+import re
+import subprocess
+import sys
+
+versions = [sys.argv[1]]
+versions += subprocess.check_output(["git", "tag", "--list", "v*"], text=True).splitlines()
+stable = [tuple(map(int, match.groups())) for value in versions
+          if (match := re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", value))]
+print(".".join(map(str, max(stable))) if stable else sys.argv[1])
+PYTHON
+)"
+IFS=. read -r major minor patch <<< "$base"
 case "$target" in
   patch) version="$major.$minor.$((patch + 1))" ;;
   minor) version="$major.$((minor + 1)).0" ;;
@@ -45,11 +64,6 @@ if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)
 fi
 tag="v$version"
 
-branch="$(git rev-parse --abbrev-ref HEAD)"
-[ "$branch" = "main" ] || { echo "switch to main first (on '$branch')" >&2; exit 1; }
-[ -z "$(git status --porcelain)" ] || { echo "the working tree has uncommitted changes" >&2; exit 1; }
-git fetch --quiet --tags origin main
-[ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || { echo "main differs from origin/main; pull or push first" >&2; exit 1; }
 if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
   echo "tag $tag already exists" >&2; exit 1
 fi
@@ -69,7 +83,7 @@ git tag -a "$tag" -m "Lodestar $version"
 echo "Tagged $tag"
 
 if [ "$push" = 0 ]; then
-  echo "Not pushed. When ready: git push origin main $tag"
+  echo "Not pushed. When ready: git push --atomic origin main refs/tags/$tag"
   exit 0
 fi
 if [ "$assume_yes" = 0 ]; then
@@ -80,6 +94,5 @@ if [ "$assume_yes" = 0 ]; then
     *) echo "Not pushed. Undo with: git tag -d $tag$([ "$version" != "$current" ] && echo " && git reset --hard HEAD~1")"; exit 1 ;;
   esac
 fi
-git push origin main
-git push origin "$tag"
+git push --atomic origin main "refs/tags/$tag"
 echo "Pushed. Follow the build at https://github.com/leoAnimesh/lodestar/actions"
