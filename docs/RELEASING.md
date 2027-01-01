@@ -1,8 +1,40 @@
 # Releasing
 
-Releases are cut by pushing a version tag. Everything else is automated.
+Each push to `main` checks for Conventional Commits since the latest stable
+tag. A merged PR and a direct push follow the same rules:
 
-## Cut a release
+| Commit | Release |
+| --- | --- |
+| `feat:` or `feat(scope):` | Minor |
+| `fix:` or `perf:` | Patch |
+| `type!:` or a `BREAKING CHANGE:` footer | Major, or minor while below 1.0 |
+| `docs:`, `chore:`, `ci:`, tests and other changes | No release |
+
+The workflow examines commit messages and bodies, including squash and merge
+commit messages. Generated Homebrew PRs use `chore(homebrew):` and do not
+trigger a release on their own. Prerelease tags are ignored when choosing the
+next stable version. If there is no stable tag, `VERSION` is the baseline.
+After the build and asset checks pass, the workflow creates the version tag
+on the pushed commit and publishes the release. The tag supplies the build
+version, so automatic releases do not modify `VERSION`.
+
+If a later push has already been tagged, an earlier queued push is skipped
+because the later release includes it. If publishing fails after the tag is
+created, rerun the Release workflow manually with that tag.
+
+The workflow needs permission to create tags and releases. Repository rules
+that restrict tag creation must allow the GitHub Actions token to create
+version tags. The Homebrew PR job also needs permission to create pull requests.
+
+Stable release runs share a queue through publication and the Homebrew PR
+step. Before publishing, the workflow checks published stable versions and
+skips a version older than one already published. Rebuilding the same version
+is allowed. Homebrew updates refuse to lower the cask version, and the
+workflow closes older generated Homebrew PRs after preparing the latest one.
+GitHub allows up to 100 pending runs in this queue. Releases published outside
+this workflow do not share its lock.
+
+## Cut a release manually
 
 ```bash
 scripts/release.sh 0.2.0          # or: patch | minor | major | 0.3.0-beta.1
@@ -10,8 +42,14 @@ scripts/release.sh 0.2.0          # or: patch | minor | major | 0.3.0-beta.1
 
 The script checks that you're on a clean `main` that matches `origin/main`, runs the tests, writes the
 `VERSION` file, commits `chore(release): v0.2.0`, creates an annotated tag `v0.2.0`, asks for
-confirmation, and pushes `main` and the tag. `--no-push` stops before pushing; `--yes` skips the
-question. If `VERSION` already holds the version (as for the very first release), it tags the current
+confirmation, and pushes `main` and the tag atomically. If either ref is rejected,
+neither changes on the remote. The main workflow skips a commit already
+tagged for a manual release, including a prerelease. Later pushes still count
+prerelease changes toward the next stable version.
+
+With `--no-push`, use the printed command from the same local main commit,
+for example `git push --atomic origin main refs/tags/v0.3.1`. Keep both refs
+in one push so the main workflow sees the tag. `--yes` skips confirmation. If `VERSION` already holds the version (as for the very first release), it tags the current
 commit without a new commit.
 
 Optional: write `docs/release-notes/0.2.0.md` before releasing; it's placed at the top of the release
@@ -19,9 +57,11 @@ notes, above GitHub's generated list of changes.
 
 ## What the workflow does
 
-`.github/workflows/release.yml` runs on every `v*` tag (or manually, for an existing tag):
+`.github/workflows/release.yml` runs on pushes to `main`, on every `v*` tag,
+and manually for an existing tag:
 
-1. Checks the tag matches the `VERSION` file.
+1. Computes the next version for a main push, or validates the requested tag.
+   It stops when there is no release-worthy change.
 2. `swift build` and `swift test`.
 3. Builds a universal (Apple silicon + Intel) `Lodestar.app` with `scripts/package-release.sh`, which
    produces in `build/release/`:

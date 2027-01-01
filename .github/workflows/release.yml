@@ -1,9 +1,8 @@
 name: Release
 
-# Pushing a tag vX.Y.Z (scripts/release.sh does it) builds, tests, packages and
-# publishes a GitHub release with Lodestar-X.Y.Z.zip, Lodestar-X.Y.Z.dmg and
-# SHA256SUMS.txt. The in-app updater reads that release. A tag with a suffix
-# (v1.2.0-beta.1) is published as a pre-release.
+# Pushes to main compute a stable version from Conventional Commits. Once the
+# build passes, the workflow tags that commit and publishes the release.
+# Explicit version tags and manual rebuilds are also supported.
 #
 # Signing: with the six Apple secrets below set, the app and DMG are signed
 # with a Developer ID and notarized. Without them, the release is ad-hoc signed
@@ -11,6 +10,7 @@ name: Release
 
 on:
   push:
+    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
     inputs:
@@ -22,32 +22,71 @@ permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.event.inputs.tag || github.ref_name }}
-  cancel-in-progress: false
+  # Hold the stable release lock through the Homebrew job as well. Prereleases
+  # and rebuilds of different prerelease tags can run independently.
+  group: ${{ contains(inputs.tag || github.ref_name, '-') && format('lodestar-release-{0}', inputs.tag || github.ref_name) || 'lodestar-stable-release' }}
+  queue: max
 
 jobs:
+  plan:
+    name: Determine release version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      auto: ${{ steps.plan.outputs.auto }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Compute version
+        id: plan
+        env:
+          AUTO: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          REQUESTED_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if [ "$AUTO" = true ]; then
+            version="$(python3 scripts/next-version.py)"
+            tag=""
+            [ -z "$version" ] || tag="v$version"
+          else
+            tag="$REQUESTED_TAG"
+            if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Invalid version tag: $tag"
+              exit 1
+            fi
+          fi
+          echo "auto=$AUTO" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ -z "$tag" ]; then
+            echo "::notice::No release-worthy commits since the last stable tag."
+          fi
+
   release:
     name: Build and publish
+    needs: plan
+    if: needs.plan.outputs.tag != ''
     runs-on: macos-15
     outputs:
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
+      published: ${{ steps.publish.outputs.published }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: ${{ needs.plan.outputs.auto == 'true' && github.sha || format('refs/tags/{0}', needs.plan.outputs.tag) }}
           fetch-depth: 0 # build number = commit count; release notes need tags
 
       - name: Read version
         id: version
         env:
-          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          TAG: ${{ needs.plan.outputs.tag }}
         run: |
-          version="$(tr -d '[:space:]' < VERSION)"
-          if [ "v$version" != "$TAG" ]; then
-            echo "::error::tag $TAG doesn't match the VERSION file ($version). Use scripts/release.sh."
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid version tag: $TAG"
             exit 1
           fi
+          version="${TAG#v}"
           case "$version" in *-*) prerelease=true ;; *) prerelease=false ;; esac
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
@@ -175,11 +214,47 @@ jobs:
           SIGNED: ${{ steps.signing.outputs.enabled }}
         run: scripts/release-notes.sh "$VERSION" "$SIGNED" > "$RUNNER_TEMP/notes.md"
 
+      # A manual rebuild may target a tag older than the release workflow.
+      # Load the publication guard from the workflow revision in that case.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-tools
+          sparse-checkout: scripts/release_order.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
       - name: Publish GitHub release
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ steps.version.outputs.prerelease }}
+          AUTO: ${{ needs.plan.outputs.auto }}
         run: |
+          if [ "$PRERELEASE" = false ]; then
+            tags="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+              --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')"
+            allowed="$(printf '%s\n' "$tags" | python3 .release-tools/scripts/release_order.py publish "$VERSION")"
+            if [ "$allowed" != true ]; then
+              echo "::notice::A newer stable release is already published; skipping v$VERSION."
+              echo "published=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          if [ "$AUTO" = true ]; then
+            git fetch --tags origin
+            if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
+              [ "$(git rev-parse "v$VERSION^{commit}")" = "$GITHUB_SHA" ] || {
+                echo "::error::v$VERSION already points to another commit."
+                exit 1
+              }
+            else
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git tag -a "v$VERSION" -m "Lodestar $VERSION" "$GITHUB_SHA"
+              git push origin "refs/tags/v$VERSION"
+            fi
+          fi
           flags=()
           [ "$PRERELEASE" = true ] && flags+=(--prerelease)
           if gh release view "v$VERSION" >/dev/null 2>&1; then
@@ -192,6 +267,7 @@ jobs:
               --generate-notes \
               --verify-tag "${flags[@]}"
           fi
+          echo "published=true" >> "$GITHUB_OUTPUT"
 
       - name: Remove signing keychain
         if: always()
@@ -207,7 +283,7 @@ jobs:
   homebrew:
     name: Homebrew cask bump PR
     needs: release
-    if: needs.release.outputs.prerelease == 'false'
+    if: needs.release.outputs.prerelease == 'false' && needs.release.outputs.published == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -220,12 +296,21 @@ jobs:
         with:
           ref: main
       - name: Bump cask
+        id: bump
         run: |
+          allowed="$(python3 scripts/release_order.py cask "$VERSION" Casks/lodestar.rb)"
+          if [ "$allowed" != true ]; then
+            echo "::notice::Homebrew already points to a newer version."
+            echo "eligible=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           gh release download "v$VERSION" --pattern SHA256SUMS.txt --dir "$RUNNER_TEMP"
           scripts/bump-homebrew.sh "$VERSION" "$RUNNER_TEMP/SHA256SUMS.txt"
           ruby -c Casks/lodestar.rb
           git diff
+          echo "eligible=true" >> "$GITHUB_OUTPUT"
       - name: Open pull request
+        if: steps.bump.outputs.eligible == 'true'
         run: |
           if git diff --quiet; then
             echo "::notice::the cask already points at $VERSION"
@@ -244,3 +329,21 @@ jobs:
           fi
           gh pr create --base main --head "$branch" --title "$title" \
             --body "Points \`Casks/lodestar.rb\` at [v$VERSION](https://github.com/$GITHUB_REPOSITORY/releases/tag/v$VERSION) with the DMG checksum from that release's \`SHA256SUMS.txt\`."
+      - name: Close superseded Homebrew PRs
+        if: steps.bump.outputs.eligible == 'true'
+        run: |
+          prs="$(gh pr list --base main --state open --limit 1000 \
+            --json number,title,headRefName,isCrossRepository | jq -r '
+              .[] | select(.isCrossRepository == false) | . as $pr |
+              select(.headRefName | test("^homebrew/v[0-9]+\\.[0-9]+\\.[0-9]+$")) |
+              (.headRefName | sub("^homebrew/v"; "")) as $version |
+              select($pr.title == ("chore(homebrew): bump cask to " + $version)) |
+              [$pr.number, $version] | @tsv')"
+          while IFS=$'\t' read -r number version; do
+            [ -n "$number" ] || continue
+            [ "$version" != "$VERSION" ] || continue
+            newer="$(printf 'v%s\n' "$version" | python3 scripts/release_order.py publish "$VERSION")"
+            if [ "$newer" = true ]; then
+              gh pr close "$number"
+            fi
+          done <<< "$prs"

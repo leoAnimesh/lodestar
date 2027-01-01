@@ -276,11 +276,11 @@ final class UpdateManager: ObservableObject {
     func installUpdate() {
         guard let release, !isBusy else { return }
         if let blocker = installBlocker {
-            phase = .failed(blocker + " You can download the new version from the release page.")
+            phase = .failed(blocker)
             return
         }
         guard release.isInstallable, release.appArchive != nil, release.checksums != nil else {
-            phase = .failed("This release has no app archive and checksum file to install from. Download it from the release page instead.")
+            phase = .failed("This release has no app archive and checksum file to install automatically.")
             return
         }
         let appURL = Bundle.main.bundleURL
